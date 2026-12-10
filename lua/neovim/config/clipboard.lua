@@ -29,14 +29,24 @@ local is_windows_terminal = display_output == ":0"
 
 -- Execute clipboard setup only if running on WSL
 -- Otherwise it will work without this on Linux
+
+-- Problem: clip.exe reads stdin as the Windows console code page (CP437), not UTF-8.
+-- So accented chars like É (UTF-8: 0xC3 0x89) became mojibake (├⌐) in the clipboard.
+--
+-- Fix (copy): pipe through `iconv -f utf-8 -t utf-16le` before clip.exe.
+--   clip.exe natively reads UTF-16LE, so no mojibake.
+--   Requires: sudo apt install libc-bin   (provides /usr/bin/iconv)
+--
+-- Fix (paste): PowerShell's Get-Clipboard writes UTF-16LE to stdout by default.
+--   Setting [Console]::OutputEncoding = UTF8 before writing makes it emit UTF-8,
+--   which Neovim reads correctly. (Note: [Console]::Out.Encoding is read-only;
+--   the writable property is [Console]::OutputEncoding.)
+--
+-- Result: both copy and paste handle all Unicode (French, German, etc.) correctly.
 if is_wsl then
-  -- only use clip.exe on WSL in case we are not
-  -- currently using it as RDP connection or WSL GUI
   if is_windows_terminal then
-    -- This is to enable the WSL clipboard (found in the manual)
-    -- Additional for root: add /mnt/c/Windows/System32 to $PATH environment of root
-    local copyCmd = "clip.exe"
-    local powershell = "powershell.exe -c [Console]::Out.Write($("
+    local powershell =
+      "powershell.exe -c [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Console]::Out.Write($("
     local getClipboard = "Get-Clipboard -Raw"
     local toStringReplace = ').tostring().replace("`r", ""))'
     local pasteCmd = powershell .. getClipboard .. toStringReplace
@@ -45,8 +55,8 @@ if is_wsl then
       let g:clipboard = {
         \ 'name': 'WslClipboard',
         \ 'copy': {
-        \   '+': ']] .. copyCmd .. [[',
-        \   '*': ']] .. copyCmd .. [[',
+        \   '+': ['sh', '-c', 'iconv -f utf-8 -t utf-16le | clip.exe'],
+        \   '*': ['sh', '-c', 'iconv -f utf-8 -t utf-16le | clip.exe'],
         \ },
         \ 'paste': {
         \   '+': ']] .. pasteCmd .. [[',
